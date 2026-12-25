@@ -44,11 +44,11 @@ class RateLimitError(IbanCheckerError):
     """The monthly quota or the hourly rate limit was exceeded (HTTP 429).
 
     ``error_code`` is ``"QUOTA_EXCEEDED"`` when a call costs more than the
-    requests left in the key's monthly quota (it resets on the 1st of the
-    next month, UTC; bulk validation and extraction count one request per
-    IBAN) and ``"RATE_LIMIT_EXCEEDED"`` when keyless ``get_format`` calls pass
-    100 requests an hour per IP. The hourly limit applies only to
-    ``get_format``."""
+    requests left in the monthly quota (shared by all keys of the same email
+    address, reset on the 1st of the next month, UTC; bulk validation and
+    extraction count one request per IBAN) and ``"RATE_LIMIT_EXCEEDED"`` when
+    ``get_format`` calls, with or without a key, pass 100 requests an hour per
+    IP. The hourly limit applies only to ``get_format``."""
 
 
 class APIError(IbanCheckerError):

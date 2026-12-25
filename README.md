@@ -47,8 +47,8 @@ A call outside the key's plan gets HTTP 403 with `error_code` `"PLAN_REQUIRED"`.
 Quota and rate limits:
 
 - Bulk validation and extraction count one request per IBAN: `validate_bulk()` counts one for each IBAN in the call, and `extract()` counts one for each IBAN found (at least one per call). `validate()` and `lookup_bic()` count one request each.
-- A call that costs more than the requests left this month fails with HTTP 429 and `error_code` `"QUOTA_EXCEEDED"`. The quota resets on the 1st of the next month (UTC).
-- `get_format()` also works without a key, limited to 100 requests an hour per IP (HTTP 429, `error_code` `"RATE_LIMIT_EXCEEDED"`, beyond that). This hourly limit applies only to `get_format()`.
+- A call that costs more than the requests left this month fails with HTTP 429 and `error_code` `"QUOTA_EXCEEDED"`. The quota is shared by all keys of the same email address and resets on the 1st of the next month (UTC).
+- `get_format()` also works without a key. It is limited to 100 requests an hour per IP, with or without one (HTTP 429, `error_code` `"RATE_LIMIT_EXCEEDED"`, beyond that). This hourly limit applies only to `get_format()`.
 
 ```python
 client = IbanChecker("iban_your_api_key")
@@ -96,7 +96,7 @@ for r in batch:
 
 ### Country format and BIC lookup
 
-`get_format()` also works without a key (100 requests an hour per IP). `lookup_bic()` needs a key on the Basic plan or above, or a key with a verified account:
+`get_format()` also works without a key (100 requests an hour per IP, with or without one). `lookup_bic()` needs a key on the Basic plan or above, or a key with a verified account:
 
 ```python
 fmt = IbanChecker().get_format("DE")    # no key needed
@@ -119,7 +119,7 @@ if result.bank_logo:
 
 ## Error handling
 
-A malformed IBAN is **not** an exception: `validate()` returns a `ValidationResult` with `valid=False`. Exceptions are raised only for transport, authentication (including a missing key on any method except `get_format`), plan, and rate-limit or quota problems:
+A malformed IBAN is **not** an exception: `validate()` returns a `ValidationResult` with `valid=False`. Exceptions are raised when the API refuses the request (400, an empty `iban` included), the key (401, also when it is missing on any method except `get_format`) or the plan (403), when a country code or BIC is not found (404), when a limit is reached (429), and on server-side or transport problems:
 
 ```python
 from ibanchecker import IbanChecker, APIError, AuthenticationError, RateLimitError, NotFoundError

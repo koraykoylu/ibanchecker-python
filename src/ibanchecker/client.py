@@ -42,7 +42,8 @@ class IbanChecker:
     (bulk up to 10 IBANs, extraction up to 5,000 characters per call). A call
     outside the key's plan raises ``APIError`` with status 403 and
     ``error_code`` ``"PLAN_REQUIRED"``. ``get_format`` also works without a
-    key, limited to 100 requests an hour per IP.
+    key; it is limited to 100 requests an hour per IP, with or without one. The
+    monthly quota is shared by all keys of the same email address.
 
     Example::
 
@@ -94,9 +95,10 @@ class IbanChecker:
 
     def validate(self, iban: str) -> ValidationResult:
         """Validate a single IBAN. Returns a result with ``valid=False`` for a
-        malformed IBAN (this is not an error); it raises only on transport,
-        auth, or rate-limit problems. Works with any key, including a free
-        one, and counts one request."""
+        malformed IBAN (this is not an error); it raises on a bad request
+        such as an empty string (HTTP 400), and on auth, quota, server or
+        transport problems. Works with any key, including a free one, and
+        counts one request."""
         return ValidationResult.from_dict(
             self._request("POST", "/validate", json={"iban": iban})
         )
@@ -125,7 +127,8 @@ class IbanChecker:
     def get_format(self, country: str) -> FormatSpec:
         """Return the IBAN format specification for an ISO 3166-1 alpha-2
         country code (e.g. ``"DE"``). The only method that works without a
-        key, limited to 100 requests an hour per IP."""
+        key; it is limited to 100 requests an hour per IP, with or without
+        one."""
         return FormatSpec.from_dict(
             self._request("GET", "/formats/{}".format(country.lower()))
         )
