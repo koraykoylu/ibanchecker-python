@@ -19,6 +19,11 @@ from .models import (
     BatchResult,
     BbanField,
     FormatSpec,
+    ParentCompany,
+    PaymentCheck,
+    PaymentWarning,
+    RegisteredOffice,
+    SchemeParticipation,
     ValidationResult,
 )
 
@@ -31,6 +36,11 @@ __all__ = [
     "BbanField",
     "BankRecord",
     "BankLogo",
+    "PaymentCheck",
+    "PaymentWarning",
+    "SchemeParticipation",
+    "RegisteredOffice",
+    "ParentCompany",
     "IbanCheckerError",
     "BadRequestError",
     "AuthenticationError",

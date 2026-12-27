@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, Optional
+from decimal import Decimal
+from typing import Any, Dict, Iterable, Optional, Union
 
 import requests
 
@@ -28,16 +29,16 @@ _STATUS_ERRORS = {
 class IbanChecker:
     """Client for the ibanchecker.cash IBAN validation API.
 
-    Validate IBANs across 92 countries, validate up to 100 IBANs per request,
-    extract IBANs from free text, look up country format specifications, and
-    resolve SWIFT/BIC codes.
+    Validate IBANs across 92 countries, one at a time or up to 10,000 in one
+    request, extract IBANs from free text, look up country format
+    specifications, resolve SWIFT/BIC codes, and draw payment QR codes.
 
     Every method except ``get_format`` requires an API key; without one it
     raises ``AuthenticationError``. What a key can call follows its plan: a
     free key covers ``validate`` (100 requests a month, get one at
-    https://ibanchecker.cash/api-docs), ``validate_bulk`` and ``lookup_bic``
-    need the Basic plan or above, and ``extract`` needs the Growth plan or
-    above. A key whose email address has a verified account at
+    https://ibanchecker.cash/api-docs), ``validate_bulk``, ``lookup_bic`` and
+    ``payment_qr`` need the Basic plan or above, and ``extract`` needs the
+    Growth plan or above. A key whose email address has a verified account at
     https://ibanchecker.cash/dashboard can try the methods its plan lacks
     (bulk up to 10 IBANs, extraction up to 5,000 characters per call). A call
     outside the key's plan raises ``APIError`` with status 403 and
@@ -103,15 +104,71 @@ class IbanChecker:
             self._request("POST", "/validate", json={"iban": iban})
         )
 
-    def validate_bulk(self, ibans: Iterable[str]) -> BatchResult:
-        """Validate up to 100 IBANs in one request. Results come back in the
+    def validate_bulk(
+        self, ibans: Iterable[str], *, idempotency_key: Optional[str] = None
+    ) -> BatchResult:
+        """Validate a list of IBANs in one request. Results come back in the
         same order as the input.
 
-        Needs a key on the Basic plan or above; a key with a verified account
-        can try it with up to 10 IBANs per call. Counts one request per IBAN."""
+        One call takes 500 IBANs on the Basic plan, 2,500 on Starter and 10,000
+        on Growth and Enterprise; a key with a verified account can try it with
+        up to 10. Counts one request per IBAN.
+
+        ``idempotency_key`` makes a retry safe: the same key with the same list
+        is answered again within 24 hours without using more requests. It is 16
+        to 128 visible ASCII characters, a UUID for example."""
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         return BatchResult.from_dict(
-            self._request("POST", "/validate/bulk", json={"ibans": list(ibans)})
+            self._request(
+                "POST", "/validate/bulk", json={"ibans": list(ibans)}, headers=headers
+            )
         )
+
+    def payment_qr(
+        self,
+        iban: str,
+        name: str,
+        *,
+        amount: Union[Decimal, float, int, str, None] = None,
+        reference: Optional[str] = None,
+        structured_reference: Optional[str] = None,
+        bic: Optional[str] = None,
+        purpose: Optional[str] = None,
+        info: Optional[str] = None,
+        format: str = "svg",
+        size: int = 512,
+    ) -> bytes:
+        """Draw the EPC payment QR code (GiroCode) for a SEPA account and return
+        the image as bytes: an SVG, or a PNG with ``format="png"``.
+
+        ``name`` is the beneficiary. ``amount`` is in euros. ``reference`` is
+        free text and ``structured_reference`` an ISO 11649 reference (RF...);
+        a code carries one of the two. ``bic`` is needed for an account outside
+        the EEA whose bank the API does not hold. ``purpose`` is a purpose code
+        of up to four characters, ``info`` a note to the payer, and ``size``
+        the width in pixels, 128 to 2048.
+
+        Needs a key on the Basic plan or above, or a key with a verified
+        account. Counts one request; a refused field raises
+        ``BadRequestError`` and counts none. Nothing is stored."""
+        body: Dict[str, Any] = {
+            "iban": iban,
+            "name": name,
+            "amount": str(amount) if isinstance(amount, Decimal) else amount,
+            "reference": reference,
+            "structured_reference": structured_reference,
+            "bic": bic,
+            "purpose": purpose,
+            "info": info,
+            "format": format,
+            "size": size,
+        }
+        return self._send(
+            "POST",
+            "/qr",
+            json={k: v for k, v in body.items() if v is not None},
+            headers={"Accept": "image/svg+xml, image/png, application/json"},
+        ).content
 
     def extract(self, text: str) -> BatchResult:
         """Scan free text (emails, invoices) for IBAN-shaped strings and
@@ -146,24 +203,42 @@ class IbanChecker:
     # -- internals -------------------------------------------------------
 
     def _request(
-        self, method: str, path: str, *, json: Optional[Dict[str, Any]] = None
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
+        return self._decode(self._send(method, path, json=json, headers=headers))
+
+    @staticmethod
+    def _decode(resp: requests.Response) -> Any:
+        try:
+            return resp.json()
+        except ValueError:
+            return {}
+
+    def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> requests.Response:
         url = "{}{}".format(self.base_url, path)
         try:
             resp = self._session.request(
-                method, url, json=json, timeout=self.timeout
+                method, url, json=json, headers=headers, timeout=self.timeout
             )
         except requests.RequestException as exc:
             raise IbanCheckerError(
                 "Request to {} failed: {}".format(url, exc)
             ) from exc
 
-        try:
-            body = resp.json()
-        except ValueError:
-            body = {}
-
         if resp.status_code >= 400:
+            body = self._decode(resp)
             message = (
                 (body.get("error") if isinstance(body, dict) else None)
                 or getattr(resp, "reason", None)
@@ -178,4 +253,4 @@ class IbanChecker:
                 response=body if isinstance(body, dict) else None,
             )
 
-        return body
+        return resp

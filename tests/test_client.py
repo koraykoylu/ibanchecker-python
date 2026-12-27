@@ -1,9 +1,11 @@
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 import pytest
 
 from ibanchecker import (
     AuthenticationError,
+    BadRequestError,
     BankLogo,
     IbanChecker,
     NotFoundError,
@@ -238,3 +240,128 @@ def test_lookup_bic_carries_the_bank_logo():
     )
     bank = IbanChecker(session=session).lookup_bic("CFTEMTM1")
     assert bank.bank_logo.on_light.endswith("CFTEMTM1-site.svg")
+
+
+MERGED = {
+    "valid": True,
+    "iban": "ES0200750418150200051332",
+    "payment_check": {
+        "bank_status": "merged",
+        "bank_code_withdrawn": False,
+        "warnings": [
+            {
+                "code": "BANK_MERGED",
+                "message": "Banco Popular was absorbed by Banco Santander.",
+                "successor": "Banco Santander",
+                "source": "https://www.santander.com/",
+            }
+        ],
+    },
+    "schemes": {"sct": None, "sct_inst": None, "sdd_core": None, "sdd_b2b": None, "vop": None},
+}
+
+
+def test_payment_check_is_typed():
+    result = IbanChecker(session=make_session(200, MERGED)).validate("ES02")
+    assert result.valid is True
+    assert result.payment_check.bank_status == "merged"
+    assert result.payment_check.bank_code_withdrawn is False
+    (warning,) = result.payment_check.warnings
+    assert warning.code == "BANK_MERGED"
+    assert warning.successor == "Banco Santander"
+    assert warning.source == "https://www.santander.com/"
+
+
+def test_schemes_keep_unknown_apart_from_false():
+    result = IbanChecker(session=make_session(200, MERGED)).validate("ES02")
+    assert result.schemes is not None
+    assert result.schemes.sct is None
+    session = make_session(200, {"valid": True, "iban": "X", "schemes": {"sct": True, "sct_inst": False}})
+    schemes = IbanChecker(session=session).validate("X").schemes
+    assert (schemes.sct, schemes.sct_inst, schemes.vop) == (True, False, None)
+
+
+@pytest.mark.parametrize("body", [{}, {"payment_check": None, "schemes": None}])
+def test_payment_fields_are_none_below_their_plan(body):
+    session = make_session(200, {"valid": True, "iban": "X", **body})
+    result = IbanChecker(session=session).validate("X")
+    assert result.payment_check is None
+    assert result.schemes is None
+
+
+def test_bulk_sends_an_idempotency_key_only_when_given():
+    body = {"count": 1, "valid_count": 1, "invalid_count": 0, "results": [MERGED]}
+    session = make_session(200, body)
+    client = IbanChecker(session=session)
+    batch = client.validate_bulk(["ES02"], idempotency_key="0f8fad5b-d9cb-469f-a165-70867728950e")
+    headers = session.request.call_args.kwargs["headers"]
+    assert headers == {"Idempotency-Key": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    assert batch.results[0].payment_check.warnings[0].code == "BANK_MERGED"
+    client.validate_bulk(["ES02"])
+    assert session.request.call_args.kwargs["headers"] is None
+
+
+def test_payment_qr_returns_the_image_and_sends_only_what_was_given():
+    session = make_session(200, {})
+    session.request.return_value.content = b"\x89PNG\r\n\x1a\n\x00\xff"
+    image = IbanChecker(session=session).payment_qr(
+        "DE89370400440532013000",
+        "Example GmbH",
+        amount=Decimal("49.90"),
+        reference="Invoice 2026-118",
+        format="png",
+    )
+    assert image == b"\x89PNG\r\n\x1a\n\x00\xff"
+    args, kwargs = session.request.call_args
+    assert args[0] == "POST" and args[1].endswith("/qr")
+    assert kwargs["json"] == {
+        "iban": "DE89370400440532013000",
+        "name": "Example GmbH",
+        "amount": "49.90",
+        "reference": "Invoice 2026-118",
+        "format": "png",
+        "size": 512,
+    }
+
+
+def test_a_refused_qr_field_is_named():
+    session = make_session(
+        400, {"error": "The amount is too large.", "error_code": "INVALID_QR_FIELD", "field": "amount"}
+    )
+    with pytest.raises(BadRequestError) as info:
+        IbanChecker(session=session).payment_qr("DE89370400440532013000", "Example GmbH", amount=10**12)
+    assert info.value.error_code == "INVALID_QR_FIELD"
+    assert info.value.response["field"] == "amount"
+
+
+def test_lookup_bic_carries_the_register_fields():
+    session = make_session(
+        200,
+        {
+            "bic": "HYVEDEMM",
+            "address": "Arabellastraße 12",
+            "postal_code": "81925",
+            "schemes": {"sct": True, "sct_inst": True, "sdd_core": True, "sdd_b2b": True, "vop": True},
+            "lei": "2ZCNRR8UK83OBTEK2170",
+            "lei_lapsed_since": None,
+            "registered_office": {
+                "address": "Arabellastr. 12, 81925 München",
+                "postal_code": "81925",
+                "city": "München",
+                "country_code": "DE",
+                "source": "gleif",
+            },
+            "parent_company": {
+                "name": "UniCredit S.p.A.",
+                "legal_name": None,
+                "country_code": "IT",
+                "country_name": "Italy",
+                "lei": "549300TRUWO2CD2G5692",
+            },
+        },
+    )
+    bank = IbanChecker(session=session).lookup_bic("HYVEDEMM")
+    assert bank.schemes.vop is True
+    assert bank.registered_office.city == "München"
+    assert bank.parent_company.name == "UniCredit S.p.A."
+    assert bank.lei_lapsed_since is None

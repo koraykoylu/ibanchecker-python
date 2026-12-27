@@ -24,8 +24,11 @@ class IbanCheckerError(Exception):
 class BadRequestError(IbanCheckerError):
     """The request was malformed (HTTP 400).
 
-    A trial call over the trial size also gets it, with ``error_code``
-    ``"TOO_MANY_IBANS"`` (bulk) or ``"TEXT_TOO_LONG"`` (extraction)."""
+    A bulk call over the size the plan takes also gets it, with ``error_code``
+    ``"TOO_MANY_IBANS"``, and so does an extraction that is too long
+    (``"TEXT_TOO_LONG"``), an idempotency key of the wrong shape
+    (``"INVALID_IDEMPOTENCY_KEY"``) and a payment QR code that cannot be drawn
+    (``"INVALID_QR_FIELD"``; ``response["field"]`` names the field)."""
 
 
 class AuthenticationError(IbanCheckerError):
